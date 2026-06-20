@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import argparse
+import itertools
 import json
 import sys
 import time
@@ -122,11 +123,14 @@ def _pages_unchanged(a: PageLayout, b: PageLayout, eps: int = 3) -> bool:
 
 def _run_loop(d, args, json_payload: dict) -> None:
     """循环翻页：连续翻页直到列表底部或达到 --max-pages。"""
+    unlimited = args.max_pages <= 0
+    limit_desc = "不限页数" if unlimited else f"最多 {args.max_pages} 页"
     console.print(
-        f"\n[cyan]开始循环翻页（最多 {args.max_pages} 页，到底自动停止）...[/cyan]"
+        f"\n[cyan]开始循环翻页（{limit_desc}，到底自动停止）...[/cyan]"
     )
     pages: list[dict] = []
-    for page in range(1, args.max_pages + 1):
+    page_iter = itertools.count(1) if unlimited else range(1, args.max_pages + 1)
+    for page in page_iter:
         console.rule(f"第 {page} 次翻页")
         result = precise_page_to_next(d, tolerance=args.tolerance)
         render_scroll_result(result)
@@ -182,8 +186,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     parser.add_argument(
         "--max-pages",
         type=int,
-        default=30,
-        help="循环翻页的最大页数保护，默认 30",
+        default=0,
+        help="循环翻页的最大页数保护，默认 0（不限页数，到底自动停止）",
     )
     parser.add_argument(
         "--delay",

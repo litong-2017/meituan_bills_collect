@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import re
 import time
@@ -122,7 +123,7 @@ def _is_empty(order: dict) -> bool:
 def collect_pages(
     d: u2.Device,
     tolerance: int = 25,
-    max_pages: int = 30,
+    max_pages: int = 0,
     delay: float = 0.4,
     out_dir: str = ".",
     debug: bool = False,
@@ -149,11 +150,14 @@ def collect_pages(
         all_orders.append(order)
         _write(out_path, all_orders)
 
+    unlimited = max_pages <= 0
+    limit_desc = "不限页数" if unlimited else f"最多 {max_pages} 页"
     console.print(
-        f"[cyan]开始采集（最多 {max_pages} 页，到底自动停止）-> {out_path}[/cyan]"
+        f"[cyan]开始采集（{limit_desc}，到底自动停止）-> {out_path}[/cyan]"
     )
 
-    for page in range(1, max_pages + 1):
+    page_iter = itertools.count(1) if unlimited else range(1, max_pages + 1)
+    for page in page_iter:
         console.rule(f"第 {page} 页采集")
         els = _order_elements_sorted(d)
         if not els:
