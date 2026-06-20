@@ -135,7 +135,11 @@ def _run_loop(d, args, json_payload: dict) -> None:
     for page in page_iter:
         page_t0 = time.perf_counter()
         console.rule(f"第 {page} 次翻页")
-        result = precise_page_to_next(d, tolerance=args.tolerance)
+        result = precise_page_to_next(
+            d,
+            tolerance=args.tolerance,
+            fast=args.fast_scroll,
+        )
         render_scroll_result(result)
         console.print()
         render_layout(result.after, title=f"第 {page} 次翻页后布局")
@@ -199,6 +203,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         type=float,
         default=0.4,
         help="循环翻页每页之间的停顿秒数，默认 0.4",
+    )
+    parser.add_argument(
+        "--fast-scroll",
+        action="store_true",
+        help="快速翻页：缩短拖拽等待并跳过残差微调（速度更快，极端页面可能对齐略差）",
     )
     parser.add_argument(
         "--collect",
@@ -268,6 +277,7 @@ def main(argv: Optional[list[str]] = None) -> int:
             delay=args.delay,
             out_dir=args.out_dir,
             debug=args.debug,
+            fast_scroll=args.fast_scroll,
         )
         console.print(f"[green]采集完成：共 {count} 单，文件 {out_path}[/green]")
         if args.json:
@@ -285,7 +295,11 @@ def main(argv: Optional[list[str]] = None) -> int:
         _run_loop(d, args, json_payload)
     elif not args.no_scroll:
         console.print("\n[cyan]开始精确翻页：把最后一个订单上滑为下一页第一个订单...[/cyan]")
-        result = precise_page_to_next(d, tolerance=args.tolerance)
+        result = precise_page_to_next(
+            d,
+            tolerance=args.tolerance,
+            fast=args.fast_scroll,
+        )
         render_scroll_result(result)
         console.print()
         render_layout(result.after, title="当前页布局状态（翻页后）")

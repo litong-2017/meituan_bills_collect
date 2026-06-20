@@ -80,7 +80,16 @@ def _drag_no_fling(
         time.sleep(settle)  # 等待布局稳定后再复测
 
 
-def scroll_content(d: u2.Device, scroll: Bounds, dy: int) -> None:
+def scroll_content(
+    d: u2.Device,
+    scroll: Bounds,
+    dy: int,
+    *,
+    move_time: float = 0.18,
+    hold: float = 0.12,
+    move_steps: int = 12,
+    settle: float = 0.12,
+) -> None:
     """让内容竖直移动 dy 像素：dy>0 内容上移（看后面的内容），dy<0 内容下移。
 
     自动按走廊可用高度分段，每段用『无惯性快速拖拽』。
@@ -92,10 +101,28 @@ def scroll_content(d: u2.Device, scroll: Bounds, dy: int) -> None:
         step = max(-max_step, min(max_step, remaining))
         if step > 0:
             # 内容上移：手指从下往上
-            _drag_no_fling(d, cx, bottom_y, bottom_y - step)
+            _drag_no_fling(
+                d,
+                cx,
+                bottom_y,
+                bottom_y - step,
+                move_time=move_time,
+                hold=hold,
+                move_steps=move_steps,
+                settle=settle,
+            )
         else:
             # 内容下移：手指从上往下
-            _drag_no_fling(d, cx, top_y, top_y - step)  # step<0 => 终点更靠下
+            _drag_no_fling(
+                d,
+                cx,
+                top_y,
+                top_y - step,  # step<0 => 终点更靠下
+                move_time=move_time,
+                hold=hold,
+                move_steps=move_steps,
+                settle=settle,
+            )
         remaining -= step
 
 
@@ -104,6 +131,7 @@ def precise_page_to_next(
     tolerance: int = 25,
     max_correction_passes: int = 2,
     before: PageLayout | None = None,
+    fast: bool = False,
 ) -> ScrollResult:
     """把当前页最后一个订单上滑为下一页第一个订单。
 
@@ -142,8 +170,16 @@ def precise_page_to_next(
     anchor = before.orders[0].top  # 目标：把最后一单移动到这个 top
     requested = before.orders[-1].top - anchor
 
+    if fast:
+        # 快速模式：缩短末端停顿/稳定等待，并默认不做残差微调。
+        # 仍保留翻页后一次 dump，用于到底判断和下一页缓存。
+        drag_kwargs = dict(move_time=0.10, hold=0.05, move_steps=7, settle=0.06)
+        max_correction_passes = 0
+    else:
+        drag_kwargs = {}
+
     # 主滑动：一次性把内容上移 requested（内部自动分段）
-    scroll_content(d, scroll, requested)
+    scroll_content(d, scroll, requested, **drag_kwargs)
     passes = 1
 
     after = capture_layout(d, refresh=True)
@@ -154,7 +190,7 @@ def precise_page_to_next(
         if abs(residual) <= tolerance:
             break
         # residual>0：第一单偏下，内容需再上移 residual；residual<0：上移过头，需下移
-        scroll_content(d, scroll, residual)
+        scroll_content(d, scroll, residual, **drag_kwargs)
         passes += 1
         after = capture_layout(d, refresh=True)
         if after.order_count == 0:

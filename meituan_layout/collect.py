@@ -68,6 +68,7 @@ CURRENCY_RE = re.compile(
 )
 # 纯数字片段（用于拼接被拆开的金额）
 NUM_FRAG_RE = re.compile(r"[\d.]+")
+DECIMAL_FRAG_RE = re.compile(r"^\.\d+$")
 # 下单时间：2024-06-20 12:34(:56) / 06-20 12:34 / 2024.06.20 / 12:34
 TIME_RE = re.compile(
     r"\d{2,4}[-/.年]\d{1,2}[-/.月]\d{1,2}日?(?:\s*\d{1,2}:\d{2}(?::\d{2})?)?"
@@ -246,24 +247,33 @@ def _normalize_amount(raw: str) -> str:
     return m.group(0).replace(" ", "") if m else raw.strip()
 
 
+def _assemble_split_amount(symbol: str, texts: list[str], start: int) -> str:
+    """拼接 ¥/￥ 后的整数与小数片段（小数可能在时间行之后，如问诊单 ¥9 + .9）。"""
+    int_part = ""
+    dec_part = ""
+    for t in texts[start + 1 :]:
+        if not int_part and NUM_FRAG_RE.fullmatch(t) and not DECIMAL_FRAG_RE.fullmatch(t):
+            int_part = t
+        elif DECIMAL_FRAG_RE.fullmatch(t):
+            dec_part = t
+            break
+    return f"{symbol}{int_part}{dec_part}"
+
+
 def _extract_amount(texts: list[str]) -> str:
-    """订单金额：以 ¥/￥ 为锚点拼接片段；兼容已抵扣￥、仅 ￥ 符号等。"""
+    """订单金额：以 ¥/￥ 为锚点拼接片段；兼容已抵扣￥、小数片段被时间行隔开等。"""
     for i, t in enumerate(texts):
         if t in ("¥", "￥"):
-            amount = t
-            j = i + 1
-            while j < len(texts) and NUM_FRAG_RE.fullmatch(texts[j]):
-                amount += texts[j]
-                j += 1
-            return amount
+            return _assemble_split_amount(t, texts, i)
         if "¥" in t or "￥" in t:
             amount = _normalize_amount(t)
             if re.search(r"[¥￥]\d", amount):
                 return amount
-            j = i + 1
-            while j < len(texts) and NUM_FRAG_RE.fullmatch(texts[j]):
-                amount += texts[j]
-                j += 1
+            assembled = _assemble_split_amount(
+                "¥" if "¥" in t else "￥", texts, i
+            )
+            if assembled != ("¥" if "¥" in t else "￥"):
+                return assembled
             return amount
     for t in texts:
         m = CURRENCY_RE.search(t)
@@ -321,6 +331,7 @@ def collect_pages(
     delay: float = 0.4,
     out_dir: str = ".",
     debug: bool = False,
+    fast_scroll: bool = False,
 ) -> tuple[str, int]:
     """循环翻页采集订单，返回 (输出文件路径, 采集订单数)。"""
     ts = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -373,7 +384,12 @@ def collect_pages(
             console.print(f"本页采集 {max(0, len(els) - 1)} 单，累计 {len(all_orders)} 单。")
 
             # 尝试翻页（传入 current_layout，跳过翻页前重复 dump）
-            result = precise_page_to_next(d, tolerance=tolerance, before=current_layout)
+            result = precise_page_to_next(
+                d,
+                tolerance=tolerance,
+                before=current_layout,
+                fast=fast_scroll,
+            )
             reached_bottom = _pages_unchanged(result.before, result.after) or result.after.order_count < 2
 
             if reached_bottom:

@@ -82,6 +82,7 @@ uv run python -m meituan_layout.main --json result.json
 | `--loop` | 循环翻页直到列表底部（布局不再变化时自动停止） |
 | `--max-pages` | 循环翻页最大页数保护，默认 `0`（不限页数，到底自动停止）；传入正整数则限制最大页数 |
 | `--delay` | 循环翻页每页之间的停顿秒数，默认 `0.4` |
+| `--fast-scroll` | 快速翻页：缩短拖拽等待并跳过残差微调，速度更快但极端页面可能对齐略差 |
 | `--collect` | 循环翻页并采集每页(除最后一个)订单，导出带时间戳 JSON |
 | `--out-dir` | 采集 JSON 的输出目录，默认当前目录 |
 | `--debug` | 采集时打印每单提取到的原始文本，便于核对字段 |
@@ -109,7 +110,7 @@ uv run python -m meituan_layout.main --json result.json
 常见优化方向（按瓶颈优先级）：
 
 1. **减少 `dump_hierarchy` 次数** — 采集模式已内置：跳过入口重复抓取、翻页传入已有布局、页间复用 hierarchy 缓存（见 `layout.cache_hit` 计数）。
-2. **缩短 `scroll.drag` 等待** — 在翻页稳定前提下略减 settle/hold，或减少微调趟数（默认已从 3 降为 2）。
+2. **缩短 `scroll.drag` 等待** — 可加 `--fast-scroll` 缩短 settle/hold 并跳过残差微调；若对齐不稳再去掉该参数。
 3. **批量写 JSON** — 避免每采一单全量写盘，改为页末或流程结束写入。
 4. **降低 `--delay`** — 列表稳定时可设为 `0` 或更小值。
 
