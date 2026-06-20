@@ -87,6 +87,31 @@ uv run python -m meituan_layout.main --json result.json
 | `--debug` | 采集时打印每单提取到的原始文本，便于核对字段 |
 | `--inspect` | 探查订单 UI 层级结构（确定字段位置），不翻页不采集 |
 | `--inspect-index` | 探查第几个订单（1-based），`0` 表示当前页所有订单，默认 `1` |
+| `--json PATH` | 导出布局/翻页结果 JSON（含 `perf` 效率统计字段） |
+
+## 效率统计
+
+运行结束时会自动打印各步骤耗时表，标出**瓶颈步骤**并给出**优化建议**。统计的叶子步骤包括：
+
+| 步骤 | 含义 |
+| --- | --- |
+| `ui.dump_hierarchy` | 通过 adb/UIAutomator 抓取页面 XML（通常最耗时） |
+| `layout.parse_filter` | lxml 解析与订单节点过滤 |
+| `layout.cache_hit` | 复用同屏 hierarchy 缓存（跳过 dump，采集模式自动最大化） |
+| `scroll.drag` | 无惯性拖拽翻页（含 settle 等待） |
+| `collect.extract` | 单订单字段提取 |
+| `io.write_json` | JSON 全量写盘 |
+| `collect.inter_page_delay` | `--delay` 页间等待 |
+| `adb.connect` / `adb.launch` | 设备连接与拉起 app |
+
+每页还会打印一行 `[dim]第 N 页耗时 X.XXs[/dim]`。使用 `--json` 导出时，JSON 内附带 `perf` 字段（各步骤次数、总耗时、占比、瓶颈与建议）。
+
+常见优化方向（按瓶颈优先级）：
+
+1. **减少 `dump_hierarchy` 次数** — 采集模式已内置：跳过入口重复抓取、翻页传入已有布局、页间复用 hierarchy 缓存（见 `layout.cache_hit` 计数）。
+2. **缩短 `scroll.drag` 等待** — 在翻页稳定前提下略减 settle/hold，或减少微调趟数（默认已从 3 降为 2）。
+3. **批量写 JSON** — 避免每采一单全量写盘，改为页末或流程结束写入。
+4. **降低 `--delay`** — 列表稳定时可设为 `0` 或更小值。
 
 ## 探查订单结构（--inspect）
 
@@ -107,7 +132,7 @@ uv run python -m meituan_layout.main --json result.json
 | 字段 | 来源 |
 | --- | --- |
 | `店铺名` | 订单容器『直接子节点 `index=8`』子树的首个文本 |
-| `订单状态` | 订单容器『直接子节点 `index=10`』子树的首个文本 |
+| `订单状态` | 默认直接子节点 `index=10`；有店铺实时角标（`index=9`，如「接受预定」）时 `index=10` 为箭头图标，改取 `index=11` |
 | `下单时间` | 整单内含『下单』的文本里提取的日期时间（如 `2026-06-20 19:42`） |
 | `订单金额` | 整单内以 `¥`/`￥` 为锚点，拼接其后连续数字片段（金额常被拆成 `¥`/`18`/`.9` 多个 TextView） |
 
@@ -131,7 +156,6 @@ uv run python -m meituan_layout.main --json result.json
 ```
 
 > 字段提取依赖具体页面层级，若某些字段抓偏，请加 `--debug` 跑一次，把打印的原始文本发给我据此校准 `index`/正则。
-| `--json PATH` | 导出布局/翻页结果 JSON（翻页时含前后两份） |
 
 ## 输出示例
 

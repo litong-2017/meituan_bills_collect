@@ -2,7 +2,8 @@
 
 字段提取约定（基于订单容器内子节点的 index 属性）：
 - index=8  的子树：店铺名 / 下单时间 / 订单金额
-- index=10 的子树：订单状态
+- index=10 的子树：订单状态（无店铺实时角标时）
+- index=11 的子树：订单状态（有店铺实时角标 index=9 时，index=10 为箭头图标）
 
 采集策略（配合精确翻页去重）：
 - 每页采集『除最后一个订单外』的所有订单（最后一个会成为下一页的第一个）。
@@ -23,14 +24,25 @@ from pathlib import Path
 import uiautomator2 as u2
 from rich.console import Console
 
-from .layout import PageLayout, get_page
+from .layout import PageLayout, get_last_order_nodes, get_page, layout_from_get_page
 from .scroll import precise_page_to_next
+from .timing import get_tracker
 
 console = Console()
 
-# 店铺名/订单状态：订单容器的『直接子节点』index（经真实层级核对，跨订单类型稳定）
-INDEX_SHOP = 8     # 直接子节点 index=8 的下级 -> 店铺名
-INDEX_STATUS = 10  # 直接子节点 index=10 的下级 -> 订单状态
+# 店铺名/订单状态：订单容器的『直接子节点』index（经真实层级核对）
+INDEX_SHOP = 8      # 直接子节点 index=8 的下级 -> 店铺名
+INDEX_STATUS = 10   # 无店铺实时状态时，订单状态在 index=10
+INDEX_STATUS_ALT = 11  # 有店铺实时状态（index=9）时，index=10 为箭头图标，状态在 index=11
+
+_BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+# 订单状态在卡片 header 右侧（店铺实时角标在 x≈660，状态在 x≈1020+）
+_STATUS_MIN_RIGHT = 900
+
+# 店铺实时角标常见文案（落在 index=9，不是订单状态）
+_SHOP_LIVE_HINTS = frozenset({
+    "接受预定", "营业中", "休息中", "即将打烊", "打烊", "已满", "暂停营业",
+})
 
 # 金额：¥12.34 / ￥12 / 12.34元（注意金额常被拆成 "¥"/"18"/".9" 多个 TextView）
 CURRENCY_RE = re.compile(r"(?:[¥￥]\s*\d+(?:\.\d+)?)|(?:\d+(?:\.\d+)?\s*元)")
@@ -53,6 +65,38 @@ def _direct_child_first_text(order_elem, idx: int) -> str:
                 if t:
                     return t
     return ""
+
+
+def _child_bounds_right(child) -> int:
+    m = _BOUNDS_RE.search(child.get("bounds") or "")
+    return int(m.group(3)) if m else 0
+
+
+def _extract_status(order_elem) -> str:
+    """订单状态：默认 index=10；有店铺实时角标时 index=10 为图标，改取 index=11。"""
+    status = _direct_child_first_text(order_elem, INDEX_STATUS)
+    if status:
+        return status
+    status = _direct_child_first_text(order_elem, INDEX_STATUS_ALT)
+    if status:
+        return status
+    # 几何兜底：header 行最右侧文本（排除店铺名与左侧实时角标）
+    best_right = -1
+    best_text = ""
+    for child in order_elem:
+        if child.get("index") == str(INDEX_SHOP):
+            continue
+        right = _child_bounds_right(child)
+        if right < _STATUS_MIN_RIGHT:
+            continue
+        for n in child.iter():
+            t = (n.get("text") or "").strip()
+            if not t or t in _SHOP_LIVE_HINTS:
+                continue
+            if right > best_right:
+                best_right = right
+                best_text = t
+    return best_text
 
 
 def _ordered_texts(order_elem) -> list[str]:
@@ -100,16 +144,18 @@ def extract_order(node) -> dict:
     texts = _ordered_texts(node)
     return {
         "店铺名": _direct_child_first_text(node, INDEX_SHOP),
-        "订单状态": _direct_child_first_text(node, INDEX_STATUS),
+        "订单状态": _extract_status(node),
         "下单时间": _extract_time(texts),
         "订单金额": _extract_amount(texts),
     }
 
 
-def _order_elements_sorted(d: u2.Device):
-    """返回按 top 升序的真实订单节点列表（与翻页计数一致）。"""
-    _sw, _sh, _scroll, order_nodes = get_page(d)
-    return [nd for _b, nd in order_nodes]
+def _page_snapshot(d: u2.Device, *, refresh: bool):
+    """一次 get_page + layout，供本页采集与翻页共用（避免重复 dump）。"""
+    sw, sh, scroll, order_nodes = get_page(d, refresh=refresh)
+    layout = layout_from_get_page(sw, sh, scroll, order_nodes)
+    nodes = [nd for _b, nd in order_nodes]
+    return layout, nodes
 
 
 def _dedup_key(order: dict) -> tuple:
@@ -137,7 +183,8 @@ def collect_pages(
     seen: set[tuple] = set()
 
     def _append(node) -> None:
-        order = extract_order(node)
+        with get_tracker().step("collect.extract"):
+            order = extract_order(node)
         if debug:
             console.print(f"[dim]texts: {_ordered_texts(node)}[/dim]")
             console.print(f"[dim]parsed: {order}[/dim]")
@@ -148,7 +195,8 @@ def collect_pages(
             return
         seen.add(key)
         all_orders.append(order)
-        _write(out_path, all_orders)
+        with get_tracker().step("io.write_json"):
+            _write(out_path, all_orders)
 
     unlimited = max_pages <= 0
     limit_desc = "不限页数" if unlimited else f"最多 {max_pages} 页"
@@ -156,10 +204,14 @@ def collect_pages(
         f"[cyan]开始采集（{limit_desc}，到底自动停止）-> {out_path}[/cyan]"
     )
 
+    perf = get_tracker()
     page_iter = itertools.count(1) if unlimited else range(1, max_pages + 1)
+    need_refresh = True
     for page in page_iter:
+        page_t0 = time.perf_counter()
         console.rule(f"第 {page} 页采集")
-        els = _order_elements_sorted(d)
+        current_layout, els = _page_snapshot(d, refresh=need_refresh)
+        need_refresh = False
         if not els:
             console.print("[yellow]当前页未匹配到订单，停止。[/yellow]")
             break
@@ -169,13 +221,13 @@ def collect_pages(
             _append(el)
         console.print(f"本页采集 {max(0, len(els) - 1)} 单，累计 {len(all_orders)} 单。")
 
-        # 尝试翻页
-        result = precise_page_to_next(d, tolerance=tolerance)
+        # 尝试翻页（传入 current_layout，跳过翻页前重复 dump）
+        result = precise_page_to_next(d, tolerance=tolerance, before=current_layout)
         reached_bottom = _pages_unchanged(result.before, result.after) or result.after.order_count < 2
 
         if reached_bottom:
-            # 到底：把最后一页的最后一个订单补采进去
-            final_els = _order_elements_sorted(d)
+            # 到底：复用翻页后最后一次 dump 的节点，补采末单
+            final_els = get_last_order_nodes()
             if final_els:
                 _append(final_els[-1])
             console.print(
@@ -183,12 +235,19 @@ def collect_pages(
             )
             break
 
-        time.sleep(max(0.0, delay))
+        # 下一页开头复用翻页后缓存的 hierarchy（need_refresh 保持 False）
+        with perf.step("collect.inter_page_delay"):
+            time.sleep(max(0.0, delay))
+
+        page_elapsed = time.perf_counter() - page_t0
+        console.print(f"[dim]第 {page} 页耗时 {page_elapsed:.2f}s[/dim]")
     else:
         console.print(f"[yellow]已达最大页数 {max_pages}，停止采集。[/yellow]")
 
-    _write(out_path, all_orders)
+    with perf.step("io.write_json"):
+        _write(out_path, all_orders)
     console.print(f"[green]采集完成：{len(all_orders)} 单 -> {out_path}[/green]")
+    perf.render(console, title="采集效率统计")
     return str(out_path), len(all_orders)
 
 

@@ -24,6 +24,7 @@ from rich.text import Text
 from .device import DEFAULT_PACKAGE, DeviceError, connect, launch_app
 from .layout import PageLayout, capture_layout
 from .scroll import ScrollResult, precise_page_to_next
+from .timing import get_tracker, reset_tracker
 
 console = Console()
 
@@ -128,9 +129,11 @@ def _run_loop(d, args, json_payload: dict) -> None:
     console.print(
         f"\n[cyan]开始循环翻页（{limit_desc}，到底自动停止）...[/cyan]"
     )
+    perf = get_tracker()
     pages: list[dict] = []
     page_iter = itertools.count(1) if unlimited else range(1, args.max_pages + 1)
     for page in page_iter:
+        page_t0 = time.perf_counter()
         console.rule(f"第 {page} 次翻页")
         result = precise_page_to_next(d, tolerance=args.tolerance)
         render_scroll_result(result)
@@ -144,7 +147,9 @@ def _run_loop(d, args, json_payload: dict) -> None:
         if result.after.order_count < 2:
             console.print("[yellow]当前页订单不足以继续翻页，停止循环。[/yellow]")
             break
-        time.sleep(max(0.0, args.delay))
+        with perf.step("collect.inter_page_delay"):
+            time.sleep(max(0.0, args.delay))
+        console.print(f"[dim]第 {page} 次翻页耗时 {time.perf_counter() - page_t0:.2f}s[/dim]")
     else:
         console.print(f"[yellow]已达最大页数 {args.max_pages}，停止循环。[/yellow]")
 
@@ -228,9 +233,12 @@ def main(argv: Optional[list[str]] = None) -> int:
     )
     args = parser.parse_args(argv)
 
+    perf = reset_tracker()
+
     try:
         console.print("[cyan]正在连接设备...[/cyan]")
-        d = connect(args.serial)
+        with perf.step("adb.connect"):
+            d = connect(args.serial)
     except DeviceError as exc:
         console.print(f"[red]连接失败：[/red]{exc}")
         return 2
@@ -238,7 +246,8 @@ def main(argv: Optional[list[str]] = None) -> int:
     if args.launch:
         console.print(f"[cyan]尝试拉起 {args.package} ...[/cyan]")
         try:
-            launch_app(d, args.package)
+            with perf.step("adb.launch"):
+                launch_app(d, args.package)
         except Exception as exc:  # noqa: BLE001
             console.print(f"[yellow]拉起 app 失败（可忽略，手动打开即可）：{exc}[/yellow]")
 
@@ -246,12 +255,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         from .explore import explore
 
         explore(d, inspect_index=args.inspect_index, out_dir=args.out_dir)
+        perf.render(console, title="探查效率统计")
         return 0
-
-    layout = capture_layout(d)
-    render_layout(layout, title="当前页布局状态（翻页前）")
-
-    json_payload: dict = {"before": layout.to_dict()}
 
     if args.collect:
         from .collect import collect_pages
@@ -265,7 +270,17 @@ def main(argv: Optional[list[str]] = None) -> int:
             debug=args.debug,
         )
         console.print(f"[green]采集完成：共 {count} 单，文件 {out_path}[/green]")
+        if args.json:
+            with open(args.json, "w", encoding="utf-8") as f:
+                json.dump({"perf": perf.to_dict()}, f, ensure_ascii=False, indent=2)
+            console.print(f"[green]效率统计已导出：{args.json}[/green]")
         return 0
+
+    layout = capture_layout(d)
+    render_layout(layout, title="当前页布局状态（翻页前）")
+
+    json_payload: dict = {"before": layout.to_dict()}
+
     if args.loop:
         _run_loop(d, args, json_payload)
     elif not args.no_scroll:
@@ -278,10 +293,12 @@ def main(argv: Optional[list[str]] = None) -> int:
         json_payload["scroll"] = _scroll_result_dict(result)
 
     if args.json:
+        json_payload["perf"] = perf.to_dict()
         with open(args.json, "w", encoding="utf-8") as f:
             json.dump(json_payload, f, ensure_ascii=False, indent=2)
         console.print(f"[green]布局已导出：{args.json}[/green]")
 
+    perf.render(console)
     return 0
 
 

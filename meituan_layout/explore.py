@@ -17,6 +17,7 @@ from rich.console import Console
 from rich.tree import Tree
 
 from . import ORDER_XPATH
+from .timing import get_tracker
 
 console = Console()
 
@@ -119,7 +120,8 @@ def explore(d: u2.Device, inspect_index: int = 1, out_dir: str = ".") -> None:
 
     # 3) 存盘整页 hierarchy XML
     try:
-        xml = d.dump_hierarchy()
+        with get_tracker().step("ui.dump_hierarchy"):
+            xml = d.dump_hierarchy()
         ts = datetime.now().strftime("%Y%m%d_%H%M%S")
         xml_path = Path(out_dir) / f"hierarchy_{ts}.xml"
         xml_path.parent.mkdir(parents=True, exist_ok=True)

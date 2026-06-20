@@ -17,10 +17,39 @@ import uiautomator2 as u2
 from lxml import etree
 
 from .device import screen_size
+from .timing import get_tracker
 
 _SCROLLVIEW_CLASS = "android.widget.ScrollView"
 _VIEWGROUP_CLASS = "android.view.ViewGroup"
 _BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
+
+# 最近一次 dump 的 hierarchy XML；滑动后失效，同屏多次解析可复用
+_cached_xml: bytes | None = None
+_last_order_nodes: list = []
+
+_INDEX_SHOP = "8"
+_MIN_ORDER_HEIGHT = 180
+
+# 订单底部操作条常见文案（单独出现时不是一张订单卡片）
+_ACTION_BUTTON_TEXTS = frozenset({
+    "更多", "评价", "用药问问", "再来一单", "开发票", "删除订单", "申请退款",
+    "联系客服", "查看物流", "立即付款", "确认收货", "去支付", "催单",
+    "查看券码", "申请售后", "相似商家", "追加评价", "分享订单",
+})
+
+# 筛选面板/顶部 Tab 常见文案（ScrollView 内的小块，不是订单）
+_FILTER_CHIP_TEXTS = frozenset({
+    "近1个月", "近3个月", "近6个月", "选择起始时间", "选择终止时间",
+    "按时间选择", "按服务选择", "外卖", "美食", "闪购/买药", "休闲玩乐",
+    "小象超市", "跑腿", "美团打车", "电影/演出", "丽人/医美", "景点游玩",
+    "旅游度假", "骑行", "全部", "待付款", "待收货/待使用", "待评价", "退款/售后",
+    "清空", "确定", "搜索我的订单", "发票",
+})
+
+_ORDER_STATUS_HINTS = frozenset({
+    "待评价", "已完成", "待付款", "订单完成", "已取消", "退款成功", "配送中",
+    "待收货", "待使用", "商家已接单", "骑手已接单", "交易关闭",
+})
 
 
 @dataclass
@@ -123,17 +152,80 @@ def _node_has_text(node) -> bool:
     return False
 
 
-def get_page(d: u2.Device):
-    """单次 dump_hierarchy，返回 (屏宽, 屏高, 滚动区 bounds, [(bounds, node), ...])。
+def _subtree_texts(node) -> list[str]:
+    return [(n.get("text") or "").strip() for n in node.iter() if (n.get("text") or "").strip()]
 
-    订单节点 = `//ScrollView/ViewGroup/ViewGroup`，并过滤为『真实订单卡片』：
-    - 含有文本（排除空白占位容器，解决之前虚高到 21 的问题）；
-    - 只保留『真正承载订单的那个 ScrollView』里的订单（按订单卡片数量最多的
-      ScrollView 选取），排除其它 ScrollView 页/ViewPager 兄弟页的重复匹配。
-    返回的订单节点为 lxml 原始节点（含 index/text/bounds 属性），按 top 升序。
-    """
-    sw, sh = screen_size(d)
-    root = etree.fromstring(d.dump_hierarchy().encode("utf-8"))
+
+def _direct_child_has_text(node, idx: str) -> bool:
+    for child in node:
+        if child.get("index") == idx:
+            if any((n.get("text") or "").strip() for n in child.iter()):
+                return True
+    return False
+
+
+def _is_real_order_card(node) -> bool:
+    """过滤筛选面板小块、订单底部操作条等非订单容器。"""
+    b = _parse_bounds(node.get("bounds"))
+    if b is None or b.height < _MIN_ORDER_HEIGHT:
+        return False
+    if not _node_has_text(node):
+        return False
+
+    texts = _subtree_texts(node)
+    text_set = set(texts)
+
+    # 纯操作条 / 纯筛选 chip（子树文本全是按钮或筛选项）
+    if text_set and text_set <= (_ACTION_BUTTON_TEXTS | _FILTER_CHIP_TEXTS):
+        return False
+
+    has_marker = (
+        any("下单" in t for t in texts)
+        or any("¥" in t or "￥" in t for t in texts)
+        or any(t in _ORDER_STATUS_HINTS for t in texts)
+        or any("共" in t and "件" in t for t in texts)
+    )
+    if not has_marker:
+        return False
+
+    has_shop = _direct_child_has_text(node, _INDEX_SHOP)
+    if has_shop:
+        return True
+    # 无 index=8 店铺块时（如部分单车单）：仍要求足够高度，排除底部操作条
+    return b.height >= _MIN_ORDER_HEIGHT
+
+
+def _dedupe_nested_cards(items: list[tuple[Bounds, object]]) -> list[tuple[Bounds, object]]:
+    """去掉被更大订单卡片完全包裹的重复节点。"""
+    if len(items) < 2:
+        return items
+    sorted_items = sorted(items, key=lambda x: (-x[0].height, x[0].top))
+    kept: list[tuple[Bounds, object]] = []
+    for b, nd in sorted_items:
+        if any(
+            b.top >= kb.top and b.bottom <= kb.bottom and kb.height > b.height + 80
+            for kb, _ in kept
+        ):
+            continue
+        kept.append((b, nd))
+    kept.sort(key=lambda x: x[0].top)
+    return kept
+
+
+def invalidate_hierarchy_cache() -> None:
+    """滑动等改变 UI 后调用，强制下次 get_page 重新 dump。"""
+    global _cached_xml
+    _cached_xml = None
+
+
+def get_last_order_nodes() -> list:
+    """最近一次 get_page 解析出的订单 lxml 节点（与当前缓存 XML 对应）。"""
+    return _last_order_nodes
+
+
+def _parse_page(xml: bytes) -> tuple[Optional[Bounds], list[tuple[Bounds, object]]]:
+    """从 hierarchy XML 解析滚动区与订单节点（不含 dump）。"""
+    root = etree.fromstring(xml)
 
     cand = root.xpath(
         f'.//node[@class="{_SCROLLVIEW_CLASS}"]'
@@ -144,14 +236,13 @@ def get_page(d: u2.Device):
         b = _parse_bounds(nd.get("bounds"))
         if b is None:
             continue
-        if not _node_has_text(nd):
+        if not _is_real_order_card(nd):
             continue
         items.append((b, nd))
     items.sort(key=lambda x: x[0].top)
 
     scroll_bounds: Optional[Bounds] = None
     if items:
-        # 选出真正承载订单的 ScrollView：包含订单卡片最多的那个 ScrollView
         groups: dict = {}
         for b, nd in items:
             sv = next(
@@ -159,8 +250,9 @@ def get_page(d: u2.Device):
                 None,
             )
             groups.setdefault(sv, []).append((b, nd))
+        # 用『真实订单卡片数量』选 ScrollView，避免筛选面板 ScrollView 虚高
         best_sv, items = max(groups.items(), key=lambda kv: len(kv[1]))
-        items.sort(key=lambda x: x[0].top)
+        items = _dedupe_nested_cards(items)
         if best_sv is not None:
             scroll_bounds = _parse_bounds(best_sv.get("bounds"))
     if scroll_bounds is None:
@@ -168,6 +260,30 @@ def get_page(d: u2.Device):
         if svs:
             scroll_bounds = _parse_bounds(svs[0].get("bounds"))
 
+    return scroll_bounds, items
+
+
+def get_page(d: u2.Device, *, refresh: bool = True):
+    """返回 (屏宽, 屏高, 滚动区 bounds, [(bounds, node), ...])。
+
+    refresh=False 时复用同屏最近一次 dump 的 XML（跳过 adb RPC），
+    适用于翻页刚结束、紧接着识别订单/采集字段的场景。
+    """
+    global _cached_xml, _last_order_nodes
+    sw, sh = screen_size(d)
+    perf = get_tracker()
+
+    if refresh or _cached_xml is None:
+        with perf.step("ui.dump_hierarchy"):
+            _cached_xml = d.dump_hierarchy().encode("utf-8")
+    else:
+        with perf.step("layout.cache_hit"):
+            pass  # 复用缓存，计次便于统计节省了多少次 dump
+
+    with perf.step("layout.parse_filter"):
+        scroll_bounds, items = _parse_page(_cached_xml)
+
+    _last_order_nodes = [nd for _b, nd in items]
     return sw, sh, scroll_bounds, items
 
 
@@ -188,10 +304,13 @@ def _classify_visibility(item: Bounds, scroll: Optional[Bounds]) -> str:
     return "FULL"
 
 
-def capture_layout(d: u2.Device) -> PageLayout:
-    """抓取当前页布局状态（只统计真实订单卡片）。"""
-    sw, sh, scroll_bounds, order_nodes = get_page(d)
-
+def layout_from_get_page(
+    sw: int,
+    sh: int,
+    scroll_bounds: Optional[Bounds],
+    order_nodes: list[tuple[Bounds, object]],
+) -> PageLayout:
+    """由 get_page 结果构建 PageLayout（不再 dump）。"""
     if scroll_bounds is not None:
         fixed_top_height = max(0, scroll_bounds.top)
         fixed_bottom_height = max(0, sh - scroll_bounds.bottom)
@@ -204,7 +323,6 @@ def capture_layout(d: u2.Device) -> PageLayout:
     for b, _nd in order_nodes:
         vis = _classify_visibility(b, scroll_bounds)
         if vis == "HIDDEN":
-            # 完全在滚动区之外的不计入当前页
             continue
         orders.append(OrderItem(index=idx, bounds=b, visibility=vis))
         idx += 1
@@ -217,3 +335,9 @@ def capture_layout(d: u2.Device) -> PageLayout:
         fixed_bottom_height=fixed_bottom_height,
         orders=orders,
     )
+
+
+def capture_layout(d: u2.Device, *, refresh: bool = True) -> PageLayout:
+    """抓取当前页布局状态（只统计真实订单卡片）。"""
+    sw, sh, scroll_bounds, order_nodes = get_page(d, refresh=refresh)
+    return layout_from_get_page(sw, sh, scroll_bounds, order_nodes)

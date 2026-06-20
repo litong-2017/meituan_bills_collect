@@ -14,7 +14,8 @@ from dataclasses import dataclass
 
 import uiautomator2 as u2
 
-from .layout import Bounds, PageLayout, capture_layout
+from .layout import Bounds, PageLayout, capture_layout, invalidate_hierarchy_cache
+from .timing import get_tracker
 
 
 @dataclass
@@ -62,19 +63,21 @@ def _drag_no_fling(
     dist = y_to - y_from
     if dist == 0:
         return
-    try:
-        d.touch.down(cx, y_from)
-        per = move_time / max(1, move_steps)
-        for i in range(1, move_steps + 1):
-            y = int(round(y_from + dist * i / move_steps))
-            d.touch.move(cx, y)
-            time.sleep(per)
-        time.sleep(hold)  # 末端停顿 -> 速度归零 -> 无 fling
-        d.touch.up(cx, y_to)
-    except Exception:  # noqa: BLE001 - 回退到普通 swipe
-        duration = max(0.45, min(1.6, abs(dist) / 1200.0))
-        d.swipe(cx, y_from, cx, y_to, duration=duration)
-    time.sleep(settle)  # 等待布局稳定后再复测
+    perf = get_tracker()
+    with perf.step("scroll.drag"):
+        try:
+            d.touch.down(cx, y_from)
+            per = move_time / max(1, move_steps)
+            for i in range(1, move_steps + 1):
+                y = int(round(y_from + dist * i / move_steps))
+                d.touch.move(cx, y)
+                time.sleep(per)
+            time.sleep(hold)  # 末端停顿 -> 速度归零 -> 无 fling
+            d.touch.up(cx, y_to)
+        except Exception:  # noqa: BLE001 - 回退到普通 swipe
+            duration = max(0.45, min(1.6, abs(dist) / 1200.0))
+            d.swipe(cx, y_from, cx, y_to, duration=duration)
+        time.sleep(settle)  # 等待布局稳定后再复测
 
 
 def scroll_content(d: u2.Device, scroll: Bounds, dy: int) -> None:
@@ -82,6 +85,7 @@ def scroll_content(d: u2.Device, scroll: Bounds, dy: int) -> None:
 
     自动按走廊可用高度分段，每段用『无惯性快速拖拽』。
     """
+    invalidate_hierarchy_cache()
     cx, top_y, bottom_y, max_step = _corridor(scroll)
     remaining = dy
     while abs(remaining) > 0:
@@ -98,13 +102,16 @@ def scroll_content(d: u2.Device, scroll: Bounds, dy: int) -> None:
 def precise_page_to_next(
     d: u2.Device,
     tolerance: int = 25,
-    max_correction_passes: int = 3,
+    max_correction_passes: int = 2,
+    before: PageLayout | None = None,
 ) -> ScrollResult:
     """把当前页最后一个订单上滑为下一页第一个订单。
 
+    before: 若调用方已有当前页布局（如采集循环刚识别完订单），可传入以跳过翻页前 dump。
     返回包含计划位移、实际位移、残差与前后布局的 ScrollResult。
     """
-    before = capture_layout(d)
+    if before is None:
+        before = capture_layout(d)
 
     if before.scroll_bounds is None:
         return ScrollResult(
@@ -139,7 +146,7 @@ def precise_page_to_next(
     scroll_content(d, scroll, requested)
     passes = 1
 
-    after = capture_layout(d)
+    after = capture_layout(d, refresh=True)
     residual = (after.orders[0].top - anchor) if after.order_count else requested
 
     # 残差微调：可能因回弹/吸附没到位，按残差双向修正
@@ -149,7 +156,7 @@ def precise_page_to_next(
         # residual>0：第一单偏下，内容需再上移 residual；residual<0：上移过头，需下移
         scroll_content(d, scroll, residual)
         passes += 1
-        after = capture_layout(d)
+        after = capture_layout(d, refresh=True)
         if after.order_count == 0:
             break
         residual = after.orders[0].top - anchor
