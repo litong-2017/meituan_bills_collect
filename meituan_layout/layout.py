@@ -34,7 +34,7 @@ _MIN_ORDER_HEIGHT = 180
 _ACTION_BUTTON_TEXTS = frozenset({
     "更多", "评价", "用药问问", "再来一单", "开发票", "删除订单", "申请退款",
     "联系客服", "查看物流", "立即付款", "确认收货", "去支付", "催单",
-    "查看券码", "申请售后", "相似商家", "追加评价", "分享订单",
+    "查看券码", "申请售后", "相似商家", "追加评价", "分享订单", "再次咨询",
 })
 
 # 筛选面板/顶部 Tab 常见文案（ScrollView 内的小块，不是订单）
@@ -188,7 +188,8 @@ def _is_real_order_card(node) -> bool:
     if not has_marker:
         return False
 
-    has_shop = _direct_child_has_text(node, _INDEX_SHOP)
+    # index=3：问诊单等 header 区（index=8 仅为头像占位）
+    has_shop = _direct_child_has_text(node, _INDEX_SHOP) or _direct_child_has_text(node, "3")
     if has_shop:
         return True
     # 无 index=8 店铺块时（如部分单车单）：仍要求足够高度，排除底部操作条
