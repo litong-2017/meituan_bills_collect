@@ -1,5 +1,5 @@
 [project]
-name = "meituan-order-collect"
+name = "meituan_bills_collect"
 version = "0.1.0"
 description = "美团订单采集：adb + uiautomator2 识别订单列表布局、精确翻页并采集订单字段"
 readme = "README.md"
