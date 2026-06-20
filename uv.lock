@@ -360,7 +360,7 @@ wheels = [
 ]
 
 [[package]]
-name = "meituan-order-layout"
+name = "meituan-order-collect"
 version = "0.1.0"
 source = { virtual = "." }
 dependencies = [

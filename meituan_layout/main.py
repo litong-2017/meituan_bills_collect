@@ -162,8 +162,8 @@ def _run_loop(d, args, json_payload: dict) -> None:
 
 def main(argv: Optional[list[str]] = None) -> int:
     parser = argparse.ArgumentParser(
-        prog="meituan-layout",
-        description="用 adb + uiautomator2 识别美团订单列表页布局并精确翻页",
+        prog="meituan-order-collect",
+        description="美团订单采集：识别订单列表布局、精确翻页并采集订单字段",
     )
     parser.add_argument("--serial", help="指定 adb 设备序列号（多设备时必填）")
     parser.add_argument(

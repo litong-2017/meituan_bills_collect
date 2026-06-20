@@ -1,6 +1,6 @@
-# 美团订单列表布局识别 + 精确翻页
+# 美团订单采集
 
-用 `adb` + `uiautomator2` 识别美团 app 订单列表页的**布局状态**，并按 bounds 计算**精确滑动距离**，把当前页的最后一个订单上滑为下一页的第一个订单。
+用 `adb` + `uiautomator2` 识别美团 app 订单列表页的**布局状态**，按 bounds **精确翻页**，并循环采集订单字段（店铺名、订单状态、下单时间、订单金额）导出 JSON。
 
 - 只取最顶层订单容器的 xpath：`//android.widget.ScrollView/android.view.ViewGroup/android.view.ViewGroup`
 - 布局状态包含：固定组件（顶部/底部）高度、每个订单的 `top/bottom/height/width`、序号、可见性（`FULL` / `PARTIAL` / 被裁剪方向）。

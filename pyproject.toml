@@ -1,7 +1,7 @@
 [project]
-name = "meituan-order-layout"
+name = "meituan-order-collect"
 version = "0.1.0"
-description = "用 adb + uiautomator2 识别美团订单列表页布局并精确翻页"
+description = "美团订单采集：adb + uiautomator2 识别订单列表布局、精确翻页并采集订单字段"
 readme = "README.md"
 requires-python = ">=3.9"
 dependencies = [
