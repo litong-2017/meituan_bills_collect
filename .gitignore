@@ -1,0 +1,20 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# uv
+.uv/
+
+# IDE
+.idea/
+.vscode/
+
+# 运行产物
+*.log
+layout_*.json
+orders_*.json
+hierarchy_*.xml
+*.uix

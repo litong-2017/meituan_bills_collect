@@ -1,0 +1,13 @@
+[project]
+name = "meituan-order-layout"
+version = "0.1.0"
+description = "用 adb + uiautomator2 识别美团订单列表页布局并精确翻页"
+readme = "README.md"
+requires-python = ">=3.9"
+dependencies = [
+    "uiautomator2>=3.0.0",
+    "rich>=13.0.0",
+]
+
+[tool.uv]
+package = false
