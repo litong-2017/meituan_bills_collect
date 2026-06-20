@@ -49,14 +49,23 @@ INDEX_STATUS_ALT = 11  # 有店铺实时状态（index=9）时，index=10 为箭
 _BOUNDS_RE = re.compile(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]")
 # 订单状态在卡片 header 右侧（店铺实时角标在 x≈660，状态在 x≈1020+）
 _STATUS_MIN_RIGHT = 900
+# header 行纵向范围（相对卡片 top，像素）
+_HEADER_BAND_HEIGHT = 140
+_SHOP_MAX_LEFT = 720
+
+# 单车等：店铺/状态在 index=3 的子节点 index=1 / index=2
+INDEX_SHOP_BIKE = 1
+INDEX_STATUS_BIKE = 2
 
 # 店铺实时角标常见文案（落在 index=9，不是订单状态）
 _SHOP_LIVE_HINTS = frozenset({
     "接受预定", "营业中", "休息中", "即将打烊", "打烊", "已满", "暂停营业",
 })
 
-# 金额：¥12.34 / ￥12 / 12.34元（注意金额常被拆成 "¥"/"18"/".9" 多个 TextView）
-CURRENCY_RE = re.compile(r"(?:[¥￥]\s*\d+(?:\.\d+)?)|(?:\d+(?:\.\d+)?\s*元)")
+# 金额：¥12.34 / ￥12 / 12.34元 / 已抵扣￥1.5（注意金额常被拆成多个 TextView）
+CURRENCY_RE = re.compile(
+    r"(?:[¥￥]\s*\d+(?:\.\d+)?)|(?:\d+(?:\.\d+)?\s*元)|(?:已抵扣[¥￥]\s*\d+(?:\.\d+)?)"
+)
 # 纯数字片段（用于拼接被拆开的金额）
 NUM_FRAG_RE = re.compile(r"[\d.]+")
 # 下单时间：2024-06-20 12:34(:56) / 06-20 12:34 / 2024.06.20 / 12:34
@@ -83,6 +92,28 @@ def _node_bounds_right(node) -> int:
     return int(m.group(3)) if m else 0
 
 
+def _node_bounds(node) -> tuple[int, int, int, int] | None:
+    m = _BOUNDS_RE.search(node.get("bounds") or "")
+    if not m:
+        return None
+    return tuple(int(g) for g in m.groups())  # type: ignore[return-value]
+
+
+def _nested_child_text(order_elem, parent_idx: int, child_idx: int) -> str:
+    """订单容器 parent_idx 直接子节点下 child_idx 子节点的首个文本。"""
+    for child in order_elem:
+        if child.get("index") != str(parent_idx):
+            continue
+        for sub in child:
+            if sub.get("index") != str(child_idx):
+                continue
+            for n in sub.iter():
+                t = (n.get("text") or "").strip()
+                if t:
+                    return t
+    return ""
+
+
 def _is_shop_name_candidate(text: str) -> bool:
     if not text or "下单" in text:
         return False
@@ -93,8 +124,33 @@ def _is_shop_name_candidate(text: str) -> bool:
     return True
 
 
+def _extract_shop_by_geometry(order_elem) -> str:
+    """卡片 header 最左侧标题（兼容单车等 index 与餐饮不一致的类型）。"""
+    card = _node_bounds(order_elem)
+    if card is None:
+        return ""
+    _, card_top, _, _ = card
+    header_bottom = card_top + _HEADER_BAND_HEIGHT
+    best_left = 10**9
+    best_text = ""
+    for n in order_elem.iter():
+        t = (n.get("text") or "").strip()
+        if not _is_shop_name_candidate(t):
+            continue
+        b = _node_bounds(n)
+        if b is None:
+            continue
+        left, top, _right, _bottom = b
+        if top >= header_bottom or left > _SHOP_MAX_LEFT:
+            continue
+        if left < best_left:
+            best_left = left
+            best_text = t
+    return best_text
+
+
 def _extract_shop(order_elem) -> str:
-    """店铺名：常规单在 index=8；问诊单等在 index=3 header（index=8 无文本）。"""
+    """店铺名：常规单 index=8；问诊单 index=3 header；单车 index=3→1；最后几何兜底。"""
     shop = _direct_child_first_text(order_elem, INDEX_SHOP)
     if _is_shop_name_candidate(shop):
         return shop
@@ -102,6 +158,9 @@ def _extract_shop(order_elem) -> str:
         alt = _direct_child_first_text(order_elem, idx)
         if _is_shop_name_candidate(alt):
             return alt
+    bike_shop = _nested_child_text(order_elem, INDEX_SHOP_ALT, INDEX_SHOP_BIKE)
+    if _is_shop_name_candidate(bike_shop):
+        return bike_shop
     for child in order_elem:
         if child.get("index") not in (str(INDEX_SHOP_ALT), "1"):
             continue
@@ -109,15 +168,33 @@ def _extract_shop(order_elem) -> str:
             t = (n.get("text") or "").strip()
             if _is_shop_name_candidate(t):
                 return t
+    geo = _extract_shop_by_geometry(order_elem)
+    if geo:
+        return geo
     return shop
 
 
+def _looks_like_time_label(text: str) -> bool:
+    return bool(text and ("下单" in text or "开锁" in text))
+
+
 def _extract_status(order_elem) -> str:
-    """订单状态：默认 index=10；有店铺实时角标时改 index=11；跳过底部操作按钮文案。"""
+    """订单状态：默认 index=10；有店铺实时角标时改 index=11；单车 index=3→2。"""
     for idx in (INDEX_STATUS, INDEX_STATUS_ALT):
         status = _direct_child_first_text(order_elem, idx)
-        if status and status not in _ACTION_BUTTON_TEXTS:
+        if (
+            status
+            and status not in _ACTION_BUTTON_TEXTS
+            and not _looks_like_time_label(status)
+        ):
             return status
+    bike_status = _nested_child_text(order_elem, INDEX_SHOP_ALT, INDEX_STATUS_BIKE)
+    if (
+        bike_status
+        and bike_status not in _ACTION_BUTTON_TEXTS
+        and not _looks_like_time_label(bike_status)
+    ):
+        return bike_status
     # 几何兜底：header 右侧状态（按 TextView 自身 bounds，排除操作条）
     candidates: list[tuple[int, str]] = []
     for child in order_elem:
@@ -126,6 +203,8 @@ def _extract_status(order_elem) -> str:
         for n in child.iter():
             t = (n.get("text") or "").strip()
             if not t or t in _SHOP_LIVE_HINTS or t in _ACTION_BUTTON_TEXTS:
+                continue
+            if _looks_like_time_label(t):
                 continue
             right = _node_bounds_right(n)
             if right < _STATUS_MIN_RIGHT:
@@ -148,11 +227,12 @@ def _ordered_texts(order_elem) -> list[str]:
 
 
 def _extract_time(texts: list[str]) -> str:
-    """下单时间：优先含『下单』的文本，否则任意匹配时间格式的文本。"""
-    for t in texts:
-        if "下单" in t:
-            m = TIME_RE.search(t)
-            return m.group(0) if m else t
+    """下单/开锁时间：优先含『下单』或『开锁』的文本，否则任意时间格式。"""
+    for keyword in ("下单", "开锁"):
+        for t in texts:
+            if keyword in t:
+                m = TIME_RE.search(t)
+                return m.group(0) if m else t
     for t in texts:
         m = TIME_RE.search(t)
         if m:
@@ -160,11 +240,26 @@ def _extract_time(texts: list[str]) -> str:
     return ""
 
 
+def _normalize_amount(raw: str) -> str:
+    """从整段文案中抽出金额片段（如 已抵扣￥1.5 → ￥1.5）。"""
+    m = re.search(r"[¥￥]\s*\d+(?:\.\d+)?", raw)
+    return m.group(0).replace(" ", "") if m else raw.strip()
+
+
 def _extract_amount(texts: list[str]) -> str:
-    """订单金额：以 ¥/￥ 为锚点，拼接其后连续的数字片段（兼容被拆成多个 TextView）。"""
+    """订单金额：以 ¥/￥ 为锚点拼接片段；兼容已抵扣￥、仅 ￥ 符号等。"""
     for i, t in enumerate(texts):
+        if t in ("¥", "￥"):
+            amount = t
+            j = i + 1
+            while j < len(texts) and NUM_FRAG_RE.fullmatch(texts[j]):
+                amount += texts[j]
+                j += 1
+            return amount
         if "¥" in t or "￥" in t:
-            amount = t.strip()
+            amount = _normalize_amount(t)
+            if re.search(r"[¥￥]\d", amount):
+                return amount
             j = i + 1
             while j < len(texts) and NUM_FRAG_RE.fullmatch(texts[j]):
                 amount += texts[j]
@@ -173,7 +268,7 @@ def _extract_amount(texts: list[str]) -> str:
     for t in texts:
         m = CURRENCY_RE.search(t)
         if m:
-            return m.group(0)
+            return _normalize_amount(m.group(0))
     return ""
 
 
@@ -199,18 +294,27 @@ def _page_snapshot(d: u2.Device, *, refresh: bool):
 class CollectFieldError(Exception):
     """采集到字段为空的订单时抛出，用于终止采集循环。"""
 
-    def __init__(self, order: dict, fields: list[str]) -> None:
+    def __init__(
+        self,
+        order: dict,
+        fields: list[str],
+        texts: list[str] | None = None,
+    ) -> None:
         self.order = order
         self.fields = fields
+        self.texts = texts or []
         super().__init__(f"字段为空: {fields}")
 
 
 def _empty_fields(order: dict) -> list[str]:
     return [k for k in ORDER_FIELDS if not (order.get(k) or "").strip()]
-    return (order["店铺名"], order["下单时间"], order["订单金额"])
 
 
 def _dedup_key(order: dict) -> tuple:
+    return (order["店铺名"], order["下单时间"], order["订单金额"])
+
+
+def collect_pages(
     d: u2.Device,
     tolerance: int = 25,
     max_pages: int = 0,
@@ -234,7 +338,7 @@ def _dedup_key(order: dict) -> tuple:
             console.print(f"[dim]parsed: {order}[/dim]")
         missing = _empty_fields(order)
         if missing:
-            raise CollectFieldError(order, missing)
+            raise CollectFieldError(order, missing, _ordered_texts(node))
         key = _dedup_key(order)
         if key in seen:
             return
@@ -295,8 +399,15 @@ def _dedup_key(order: dict) -> tuple:
         console.print(
             f"[red]订单字段 {exc.fields} 为空，停止采集。[/red]"
         )
-        if debug:
-            console.print(f"[dim]问题订单: {exc.order}[/dim]")
+        console.print(f"[dim]已解析: {exc.order}[/dim]")
+        if exc.texts:
+            preview = exc.texts[:25]
+            suffix = " …" if len(exc.texts) > 25 else ""
+            console.print(f"[dim]子树文本({len(exc.texts)}): {preview}{suffix}[/dim]")
+        console.print(
+            "[dim]提示：若为单车/骑行单，请确认已更新到含 index=3→1 与 header 几何兜底的版本；"
+            "仍失败请在该页运行 --inspect 并提供 hierarchy XML。[/dim]"
+        )
 
     with perf.step("io.write_json"):
         _write(out_path, all_orders)

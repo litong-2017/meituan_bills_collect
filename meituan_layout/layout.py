@@ -35,6 +35,7 @@ _ACTION_BUTTON_TEXTS = frozenset({
     "更多", "评价", "用药问问", "再来一单", "开发票", "删除订单", "申请退款",
     "联系客服", "查看物流", "立即付款", "确认收货", "去支付", "催单",
     "查看券码", "申请售后", "相似商家", "追加评价", "分享订单", "再次咨询",
+    "可领奖励", "保险服务",
 })
 
 # 筛选面板/顶部 Tab 常见文案（ScrollView 内的小块，不是订单）
@@ -164,6 +165,63 @@ def _direct_child_has_text(node, idx: str) -> bool:
     return False
 
 
+def _is_likely_shop_text(text: str) -> bool:
+    """店铺/品类标题：排除时间行、金额、状态、操作按钮。"""
+    if not text or len(text) < 2:
+        return False
+    if "下单" in text or "开锁" in text:
+        return False
+    if text in _ACTION_BUTTON_TEXTS or text in _FILTER_CHIP_TEXTS:
+        return False
+    if text in _ORDER_STATUS_HINTS:
+        return False
+    if text.startswith("¥") or text.startswith("￥"):
+        return False
+    if "共" in text and "件" in text:
+        return False
+    return True
+
+
+def _direct_child_has_shop(node) -> bool:
+    """是否存在像店铺名的文本（index=8 / index=3 header / index=3→1 单车）。"""
+    for child in node:
+        idx = child.get("index")
+        if idx == _INDEX_SHOP:
+            for n in child.iter():
+                t = (n.get("text") or "").strip()
+                if _is_likely_shop_text(t):
+                    return True
+        if idx == "3":
+            for sub in child:
+                if sub.get("index") == "1":
+                    for n in sub.iter():
+                        t = (n.get("text") or "").strip()
+                        if _is_likely_shop_text(t):
+                            return True
+            for n in child.iter():
+                t = (n.get("text") or "").strip()
+                if _is_likely_shop_text(t):
+                    return True
+    return False
+
+
+def _has_order_body(texts: list[str]) -> bool:
+    """除时间行外，须含状态/金额/商品件数等业务内容。"""
+    if any(t in _ORDER_STATUS_HINTS for t in texts):
+        return True
+    if any("¥" in t or "￥" in t for t in texts):
+        return True
+    if any("共" in t and "件" in t for t in texts):
+        return True
+    return False
+
+
+def _is_action_footer(texts: list[str]) -> bool:
+    """仅含下单/开锁时间 + 底部操作按钮的碎片。"""
+    rest = [t for t in texts if "下单" not in t and "开锁" not in t]
+    return bool(rest) and all(t in _ACTION_BUTTON_TEXTS for t in rest)
+
+
 def _is_real_order_card(node) -> bool:
     """过滤筛选面板小块、订单底部操作条等非订单容器。"""
     b = _parse_bounds(node.get("bounds"))
@@ -178,9 +236,12 @@ def _is_real_order_card(node) -> bool:
     # 纯操作条 / 纯筛选 chip（子树文本全是按钮或筛选项）
     if text_set and text_set <= (_ACTION_BUTTON_TEXTS | _FILTER_CHIP_TEXTS):
         return False
+    if _is_action_footer(texts):
+        return False
 
     has_marker = (
         any("下单" in t for t in texts)
+        or any("开锁" in t for t in texts)
         or any("¥" in t or "￥" in t for t in texts)
         or any(t in _ORDER_STATUS_HINTS for t in texts)
         or any("共" in t and "件" in t for t in texts)
@@ -188,12 +249,9 @@ def _is_real_order_card(node) -> bool:
     if not has_marker:
         return False
 
-    # index=3：问诊单等 header 区（index=8 仅为头像占位）
-    has_shop = _direct_child_has_text(node, _INDEX_SHOP) or _direct_child_has_text(node, "3")
-    if has_shop:
-        return True
-    # 无 index=8 店铺块时（如部分单车单）：仍要求足够高度，排除底部操作条
-    return b.height >= _MIN_ORDER_HEIGHT
+    if not _direct_child_has_shop(node):
+        return False
+    return _has_order_body(texts)
 
 
 def _dedupe_nested_cards(items: list[tuple[Bounds, object]]) -> list[tuple[Bounds, object]]:
